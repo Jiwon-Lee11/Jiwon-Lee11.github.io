@@ -142,6 +142,8 @@
         }
         .visitor-counter b { color: rgba(255,255,255,0.9); font-weight: 600; }
         .visitor-counter .vc-sep { margin: 0 7px; opacity: 0.4; }
+        /* 숫자를 못 불러오면 숨긴 채로 둔다 (죽은 '-' 를 보여주지 않는다) */
+        .visitor-counter[hidden] { display: none; }
 
         /* --- 메인 콘텐츠 스타일 --- */
         .main-content {
@@ -533,7 +535,7 @@
             <a class="eml" data-u="l.jiwon" data-d="al.t.u-tokyo.ac.jp" href="#" title="Email" aria-label="Email"><i class="fas fa-envelope"></i></a>
         </div>
 
-        <div class="visitor-counter" aria-label="Visitor count">
+        <div class="visitor-counter" aria-label="Visitor count" hidden>
             👤 Today <b id="vc-today">–</b><span class="vc-sep">·</span>Total <b id="vc-total">–</b>
         </div>
     </nav>
@@ -1018,29 +1020,55 @@
         });
 
         // 방문자 카운터 (abacus API, 브라우저 세션당 1회 집계)
+        //
+        // 외부 무료 서비스라 언제든 죽을 수 있다. 예전에는 실패를 그냥 삼켜서
+        // 숫자 대신 '-' 가 영원히 남고 요청이 응답 없이 매달려 있었다.
+        // 이제는 타임아웃을 두고, 못 불러오면 카운터를 숨긴 채로 둔다.
         (function () {
             var NS = 'jiwon-lee11-github-io';
             var base = 'https://abacus.jasoncameron.dev';
+            var TIMEOUT = 6000;
+
+            // 나중에 다른 카운터 서비스로 옮길 때, 그때까지의 누적치를 여기에 적으면
+            // 새 서비스의 숫자에 더해서 이어 센다. 지금은 abacus 를 계속 쓰므로 0.
+            var OFFSET_TOTAL = 0;
+            var OFFSET_TODAY = 0;
+
+            var box = document.querySelector('.visitor-counter');
             var d = new Date();
             var today = d.getFullYear() + '-' +
                         String(d.getMonth() + 1).padStart(2, '0') + '-' +
                         String(d.getDate()).padStart(2, '0');
-            var isNewVisit = !sessionStorage.getItem('vc_counted');
+
+            var isNewVisit = true;
+            try { isNewVisit = !sessionStorage.getItem('vc_counted'); } catch (e) {}
             var verb = isNewVisit ? 'hit' : 'get'; // 새 방문이면 +1, 아니면 조회만
 
-            function show(id, v) {
-                var el = document.getElementById(id);
-                if (el) el.textContent = (v == null ? '–' : Number(v).toLocaleString());
+            function load(key, id, offset) {
+                var ctl = new AbortController();
+                var timer = setTimeout(function () { ctl.abort(); }, TIMEOUT);
+                return fetch(base + '/' + verb + '/' + NS + '/' + key, { signal: ctl.signal })
+                    .then(function (r) {
+                        // 아직 한 번도 집계되지 않은 키는 404 다 - 그건 0 이 맞다.
+                        if (r.status === 404) return { value: 0 };
+                        if (!r.ok) throw new Error('HTTP ' + r.status);
+                        return r.json();
+                    })
+                    .then(function (j) {
+                        if (!j || j.value == null) throw new Error('no value');
+                        var el = document.getElementById(id);
+                        if (el) el.textContent = (offset + Number(j.value)).toLocaleString();
+                    })
+                    .finally(function () { clearTimeout(timer); });
             }
-            function load(key, id) {
-                fetch(base + '/' + verb + '/' + NS + '/' + key)
-                    .then(function (r) { return r.json(); })
-                    .then(function (j) { show(id, j.value); })
-                    .catch(function () {});
-            }
-            load('total', 'vc-total');
-            load(today, 'vc-today');
-            if (isNewVisit) sessionStorage.setItem('vc_counted', '1');
+
+            // Total 을 불러온 경우에만 카운터를 보여준다. Today 는 덤이라 실패해도 넘어간다.
+            load('total', 'vc-total', OFFSET_TOTAL)
+                .then(function () { if (box) box.hidden = false; })
+                .catch(function () {});
+            load(today, 'vc-today', OFFSET_TODAY).catch(function () {});
+
+            if (isNewVisit) { try { sessionStorage.setItem('vc_counted', '1'); } catch (e) {} }
         })();
 
         // 다크모드 토글 (localStorage에 선택 저장, 없으면 OS 설정 따름)
